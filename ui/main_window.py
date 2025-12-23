@@ -9,12 +9,55 @@ from PyQt5.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGroupBox,
     QLabel, QLineEdit, QPushButton, QSpinBox, QTableView,
     QTextEdit, QFileDialog, QMessageBox, QProgressBar,
-    QHeaderView, QDialog, QFormLayout, QDialogButtonBox
+    QHeaderView, QDialog, QFormLayout, QDialogButtonBox,
+    QStyledItemDelegate, QStyleOptionProgressBar, QApplication, QStyle
 )
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QRect
 from PyQt5.QtGui import QFont
 from models.server_model import ServerModel
 from core.worker import DeployWorker
+
+
+class ProgressBarDelegate(QStyledItemDelegate):
+    """进度条委托，用于在表格中显示进度条"""
+    
+    def paint(self, painter, option, index):
+        # 获取进度值
+        progress = index.data(Qt.DisplayRole)
+        
+        if progress == "-" or progress is None:
+            # 未开始，显示默认文本
+            super().paint(painter, option, index)
+            return
+        
+        if progress == "失败":
+            # 失败状态，显示红色背景
+            painter.save()
+            painter.fillRect(option.rect, Qt.red)
+            painter.setPen(Qt.white)
+            painter.drawText(option.rect, Qt.AlignCenter, "失败")
+            painter.restore()
+            return
+        
+        # 解析进度百分比
+        try:
+            percent = int(progress.replace("%", ""))
+        except:
+            super().paint(painter, option, index)
+            return
+        
+        # 绘制进度条
+        progress_bar_option = QStyleOptionProgressBar()
+        progress_bar_option.rect = option.rect
+        progress_bar_option.minimum = 0
+        progress_bar_option.maximum = 100
+        progress_bar_option.progress = percent
+        progress_bar_option.text = f"{percent}%"
+        progress_bar_option.textVisible = True
+        
+        QApplication.style().drawControl(
+            QStyle.CE_ProgressBar, progress_bar_option, painter
+        )
 
 
 class AddServerDialog(QDialog):
@@ -132,6 +175,11 @@ class MainWindow(QMainWindow):
         self.server_table.setSelectionBehavior(QTableView.SelectRows)
         self.server_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.server_table.setMinimumHeight(150)
+        
+        # 为上传进度列设置进度条委托
+        self.progress_delegate = ProgressBarDelegate()
+        self.server_table.setItemDelegateForColumn(3, self.progress_delegate)
+        
         layout.addWidget(self.server_table)
         
         return group
@@ -248,6 +296,7 @@ class MainWindow(QMainWindow):
         self.worker.log_signal.connect(self._log)
         self.worker.status_signal.connect(self._update_status)
         self.worker.progress_signal.connect(self._update_progress)
+        self.worker.upload_progress_signal.connect(self._update_upload_progress)
         self.worker.finished_signal.connect(self._on_finished)
         
         # 更新 UI 状态
@@ -269,6 +318,9 @@ class MainWindow(QMainWindow):
     
     def _update_status(self, ip, status):
         self.server_model.update_status(ip, status)
+    
+    def _update_upload_progress(self, ip, progress):
+        self.server_model.update_upload_progress(ip, progress)
     
     def _update_progress(self, current, total):
         self.progress_bar.setValue(current)

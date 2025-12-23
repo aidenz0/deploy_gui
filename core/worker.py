@@ -18,6 +18,7 @@ class DeployWorker(QThread):
     log_signal = pyqtSignal(str)           # 日志信号
     status_signal = pyqtSignal(str, str)   # 状态更新信号 (ip, status)
     progress_signal = pyqtSignal(int, int) # 进度信号 (current, total)
+    upload_progress_signal = pyqtSignal(str, int)  # 上传进度信号 (ip, percent)
     finished_signal = pyqtSignal(bool)     # 完成信号 (是否全部成功)
     
     def __init__(self, servers, source_folder, max_concurrent=10, parent=None):
@@ -106,6 +107,12 @@ class DeployWorker(QThread):
         total = len(self.servers)
         results = {"completed": 0, "success": 0}
         lock = asyncio.Lock()
+        
+        def make_upload_progress_callback(server_ip):
+            """创建上传进度回调"""
+            def callback(ip, bytes_sent, total_bytes, percent):
+                self.upload_progress_signal.emit(ip, percent)
+            return callback
 
         async def deploy_one(server):
             async with semaphore:
@@ -114,6 +121,7 @@ class DeployWorker(QThread):
                 
                 ip = server["ip"]
                 self.status_signal.emit(ip, "部署中...")
+                self.upload_progress_signal.emit(ip, 0)
                 
                 success, msg = await deploy_to_server(
                     ip=ip,
@@ -122,7 +130,9 @@ class DeployWorker(QThread):
                     zip_name=self.zip_name,
                     http_url=http_url,
                     log_callback=lambda m: self.log_signal.emit(m),
-                    stop_event=self.stop_event
+                    stop_event=self.stop_event,
+                    upload_progress_callback=make_upload_progress_callback(ip),
+                    http_manager=self.http_manager
                 )
                 
                 async with lock:
@@ -130,8 +140,10 @@ class DeployWorker(QThread):
                     if success:
                         results["success"] += 1
                         self.status_signal.emit(ip, "成功")
+                        self.upload_progress_signal.emit(ip, 100)
                     else:
-                        self.status_signal.emit(ip, "失败")
+                        self.status_signal.emit(ip, f"失败: {msg}")
+                        self.upload_progress_signal.emit(ip, -1)  # -1 表示失败
                     self.progress_signal.emit(results["completed"], total)
 
         tasks = [asyncio.create_task(deploy_one(s)) for s in self.servers]
