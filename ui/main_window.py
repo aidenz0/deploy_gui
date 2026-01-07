@@ -4,7 +4,7 @@
 主窗口 UI
 """
 import os
-import pandas as pd
+import csv
 from PyQt5.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGroupBox,
     QLabel, QLineEdit, QPushButton, QSpinBox, QTableView,
@@ -243,15 +243,18 @@ class MainWindow(QMainWindow):
         )
         if path:
             try:
-                df = pd.read_csv(path)
-                self.server_model.clear()
-                for _, row in df.iterrows():
-                    self.server_model.add_server(
-                        str(row['ip']),
-                        str(row['username']),
-                        str(row['password'])
-                    )
-                self._log(f"[INFO] 已加载 {len(df)} 台服务器")
+                with open(path, 'r', encoding='utf-8') as f:
+                    reader = csv.DictReader(f)
+                    self.server_model.clear()
+                    count = 0
+                    for row in reader:
+                        self.server_model.add_server(
+                            str(row['ip']),
+                            str(row['username']),
+                            str(row['password'])
+                        )
+                        count += 1
+                self._log(f"[INFO] 已加载 {count} 台服务器")
             except Exception as e:
                 QMessageBox.critical(self, "错误", f"加载 CSV 失败: {e}")
     
@@ -343,8 +346,8 @@ class MainWindow(QMainWindow):
                 QMessageBox.Yes | QMessageBox.No
             )
             if reply == QMessageBox.Yes:
-                self.worker.stop()
-                self.worker.wait()
+                self._log("[WARN] 正在强制停止部署...")
+                self.worker.force_stop()
                 event.accept()
             else:
                 event.ignore()

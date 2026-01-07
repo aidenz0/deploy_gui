@@ -13,7 +13,6 @@ a = Analysis(
     datas=[],
     hiddenimports=[
         'telnetlib3',
-        'pandas',
         'PyQt5',
     ],
     hookspath=[],

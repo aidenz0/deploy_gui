@@ -6,7 +6,6 @@
 import os
 import sys
 import socket
-import zipfile
 
 
 def resource_path(relative_path):
@@ -24,14 +23,3 @@ def get_local_ip():
         return s.getsockname()[0]
     finally:
         s.close()
-
-
-def zip_folder(source_folder, zip_path):
-    """压缩文件夹"""
-    with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
-        for root, _, files in os.walk(source_folder):
-            for file in files:
-                filepath = os.path.join(root, file)
-                arcname = os.path.relpath(filepath, source_folder)
-                zipf.write(filepath, arcname)
-    return zip_path

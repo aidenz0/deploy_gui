@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-部署工作线程
+部署工作线程 - 使用 FTP 上传文件夹
 """
 import os
 import asyncio
 import threading
 from PyQt5.QtCore import QThread, pyqtSignal
-from core.deployer import HttpServerManager, deploy_to_server
-from utils.helpers import zip_folder, get_local_ip
+from core.deployer import deploy_to_server, get_folder_size
 
 
 class DeployWorker(QThread):
@@ -27,15 +26,24 @@ class DeployWorker(QThread):
         self.source_folder = source_folder
         self.max_concurrent = max_concurrent
         self.stop_event = threading.Event()
-        self.http_manager = None
-        self.zip_name = "update.zip"
-        self.http_port = 8000
+        self._loop = None
+        self._tasks = []
     
     def stop(self):
         """停止部署"""
         self.stop_event.set()
-        if self.http_manager:
-            self.http_manager.stop()
+        # 取消所有正在运行的异步任务
+        if self._loop and self._tasks:
+            for task in self._tasks:
+                if not task.done():
+                    self._loop.call_soon_threadsafe(task.cancel)
+    
+    def force_stop(self):
+        """强制停止（用于关闭窗口时）"""
+        self.stop()
+        # 强制终止线程
+        self.terminate()
+        self.wait(1000)  # 等待最多1秒
     
     def run(self):
         """执行部署"""
@@ -46,62 +54,44 @@ class DeployWorker(QThread):
             self.finished_signal.emit(False)
     
     def _run_deploy(self):
-        # 保存当前目录
-        original_dir = os.getcwd()
-        
         try:
-            # 压缩文件
-            self.log_signal.emit(f"[INFO] 正在压缩文件夹: {self.source_folder}")
-            zip_path = os.path.join(original_dir, self.zip_name)
-            zip_folder(self.source_folder, zip_path)
-            self.log_signal.emit(f"[INFO] 压缩完成: {zip_path}")
+            # 计算文件夹大小
+            total_size = get_folder_size(self.source_folder)
+            self.log_signal.emit(f"[INFO] 源文件夹: {self.source_folder}")
+            self.log_signal.emit(f"[INFO] 文件夹大小: {total_size / 1024 / 1024:.2f} MB")
             
             if self.stop_event.is_set():
-                self.finished_signal.emit(False)
-                return
-
-            # 启动 HTTP 服务（在压缩包所在目录）
-            self.http_manager = HttpServerManager(self.http_port)
-            http_url = self.http_manager.start()
-            self.log_signal.emit(f"[INFO] HTTP 服务已启动: {http_url}")
-            self.log_signal.emit(f"[INFO] 服务目录: {os.getcwd()}")
-
-            if self.stop_event.is_set():
-                self.http_manager.stop()
                 self.finished_signal.emit(False)
                 return
 
             # 执行异步部署
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
+            self._loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(self._loop)
             try:
-                all_success = loop.run_until_complete(
-                    self._deploy_all(http_url)
-                )
+                all_success = self._loop.run_until_complete(self._deploy_all())
+            except asyncio.CancelledError:
+                self.log_signal.emit("[WARN] 部署已取消")
+                all_success = False
             finally:
-                loop.close()
-
-            # 停止 HTTP 服务
-            self.http_manager.stop()
-            self.log_signal.emit("[INFO] HTTP 服务已停止")
-            
-            # 清理压缩包
-            if os.path.exists(zip_path):
-                os.remove(zip_path)
-                self.log_signal.emit("[INFO] 已清理本地压缩包")
+                # 清理未完成的任务
+                pending = asyncio.all_tasks(self._loop)
+                for task in pending:
+                    task.cancel()
+                # 等待所有任务完成取消
+                if pending:
+                    self._loop.run_until_complete(
+                        asyncio.gather(*pending, return_exceptions=True)
+                    )
+                self._loop.close()
+                self._loop = None
             
             self.finished_signal.emit(all_success)
             
         except Exception as e:
             self.log_signal.emit(f"[ERROR] 部署过程出错: {e}")
-            if self.http_manager:
-                self.http_manager.stop()
             self.finished_signal.emit(False)
-        finally:
-            # 恢复原始目录
-            os.chdir(original_dir)
 
-    async def _deploy_all(self, http_url):
+    async def _deploy_all(self):
         """并发部署所有服务器"""
         semaphore = asyncio.Semaphore(self.max_concurrent)
         total = len(self.servers)
@@ -127,12 +117,10 @@ class DeployWorker(QThread):
                     ip=ip,
                     username=server["username"],
                     password=server["password"],
-                    zip_name=self.zip_name,
-                    http_url=http_url,
+                    source_folder=self.source_folder,
                     log_callback=lambda m: self.log_signal.emit(m),
                     stop_event=self.stop_event,
-                    upload_progress_callback=make_upload_progress_callback(ip),
-                    http_manager=self.http_manager
+                    upload_progress_callback=make_upload_progress_callback(ip)
                 )
                 
                 async with lock:
@@ -143,11 +131,11 @@ class DeployWorker(QThread):
                         self.upload_progress_signal.emit(ip, 100)
                     else:
                         self.status_signal.emit(ip, f"失败: {msg}")
-                        self.upload_progress_signal.emit(ip, -1)  # -1 表示失败
+                        self.upload_progress_signal.emit(ip, -1)
                     self.progress_signal.emit(results["completed"], total)
 
-        tasks = [asyncio.create_task(deploy_one(s)) for s in self.servers]
-        await asyncio.gather(*tasks)
+        self._tasks = [asyncio.create_task(deploy_one(s)) for s in self.servers]
+        await asyncio.gather(*self._tasks, return_exceptions=True)
         
         self.log_signal.emit(f"[INFO] 部署完成: {results['success']}/{total} 成功")
         return results["success"] == total

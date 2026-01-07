@@ -1,4 +1,3 @@
 PyQt5>=5.15
-pandas
 telnetlib3
 pyinstaller
